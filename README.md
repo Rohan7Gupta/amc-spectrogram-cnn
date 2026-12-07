@@ -36,12 +36,44 @@ The submitted model was retrained on train + val, so it has no held-out score. T
 
 Pooling is frequency-only, which keeps the full 64-frame time resolution. LeakyReLU (0.1) and BatchNorm follow every layer.
 
+```mermaid
+flowchart TD
+    X["Raw spectrogram<br/>N × 1 × 32 × 64 dB"] --> V["12 parameter-free views<br/>N × 12 × 32 × 64"]
+    V --> C1["C1 Conv 5×5, 12→16<br/>circular pad 2 · BN · LeakyReLU"]
+    C1 --> C2["C2 Conv 3×3, 16→32<br/>circular pad 1 · BN · LeakyReLU"]
+    C2 --> C3["C3 Conv 3×3, 32→32<br/>circular pad 1 · BN · LeakyReLU · Dropout2d 0.05"]
+    C3 --> P1["MaxPool 2×1, frequency only<br/>N × 32 × 16 × 64"]
+    P1 --> C4["C4 Conv 3×3 dilation 2, 32→64<br/>circular pad 2 · BN · LeakyReLU"]
+    C4 --> C5["C5 Conv 1×1, 64→32<br/>BN · LeakyReLU · Dropout2d 0.05"]
+    C5 --> P2["AvgPool 8×1, frequency only<br/>N × 32 × 2 × 64: two bands"]
+    P2 --> S["Temporal statistics per channel and band<br/>mean · std · peak · 1st-half mean · 2nd-half mean<br/>N × 320"]
+    S --> F1["BN1d · Dropout 0.12<br/>F1 Linear 320→64 · BN · LeakyReLU"]
+    F1 --> F2["F2 Linear 64→8"]
+    F2 --> Y["8 logits"]
+```
+
 **Training.**
 - Augmentation: mean-power-preserving extra noise, a random circular frequency shift (±2 bins) with spectral mirroring, and time reversal.
 - Loss weighting: condition-balanced sample weights over samples-per-symbol, Doppler speed and Rician K.
 - Optimisation: AdamW (lr 5e-3, wd 0.05 on weights only), 3-epoch warmup then cosine decay, gradient clipping at 2.0, weight EMA (0.998), 80 epochs at batch 128.
 
 A full run takes about 2.5 minutes on an RTX 5090.
+
+```mermaid
+flowchart TD
+    A["Build model · set μ, σ from training data<br/>init EMA copy · per-sample condition weights"] --> B["Epoch: shuffle data"]
+    B --> C["Mini-batch of 128"]
+    C --> D["Augment<br/>extra noise p=0.9 · circular freq shift ±2 / mirror · time reversal p=0.5"]
+    D --> E["Forward pass"]
+    E --> F["Condition-weighted cross-entropy"]
+    F --> G["Backward · clip grad norm 2.0 · AdamW step"]
+    G --> H["EMA update, decay 0.998"]
+    H -->|more batches| C
+    H -->|epoch done| I["LR schedule step: 3-epoch warmup, then cosine<br/>keep EMA weights if training loss is the lowest so far"]
+    I -->|epoch < 80| B
+    I -->|after 80 epochs| J["Load best EMA weights"]
+    J --> K["Export ONNX · run official checker"]
+```
 
 ## Repository
 
