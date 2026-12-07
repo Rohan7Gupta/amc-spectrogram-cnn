@@ -1,40 +1,18 @@
-# Compact CNN for Automatic Modulation Classification
+# Compact CNN for Radio Modulation Classification
 
-**DNN Challenge 1 — Team_Transformer** (Arnav Makarand Yadnopavit, Prajwal Nara, Rachana S, Rohan Gupta)
+A 60k-parameter CNN that classifies 8 digital modulations from 32 × 64 dB spectrograms.
+**81.8% accuracy on a 16,000-example hidden test set.**
 
-A 60,344-parameter CNN that classifies 8 modulation types — OOK, BPSK, QPSK, 16-QAM, 2-FSK, 4-FSK, GMSK, OFDM — from raw 32 × 64 dB spectrograms (frequency × time). All preprocessing happens inside the model, and it exports to a single ONNX file.
+Classes: OOK · BPSK · QPSK · 16-QAM · 2-FSK · 4-FSK · GMSK · OFDM
 
-## Results
+## Problem
 
-Trained on the training set only and scored on the validation set:
+- **Input:** 32 × 64 spectrogram (frequency × time) in dB, with a circular frequency axis
+- **Channel:** fading, Doppler, carrier/timing offsets, IQ imbalance, AWGN at Es/N0 −4 to 16 dB
+- **Data:** 40,000 train / 8,000 val
+- **Constraints:** ≤ 75,000 parameters, fixed layer inventory (C1–C5, F1–F2, each used once), no attention or recurrence, preprocessing inside the model
 
-| Es/N0 | Accuracy |
-|---|---|
-| −4 to 0 dB | 46.9% |
-| 0 to 4 dB | 73.0% |
-| 4 to 8 dB | 90.9% |
-| 8 to 12 dB | 97.1% |
-| 12 to 16 dB | 98.9% |
-| **Overall** | **81.6%** |
-
-The submitted model was retrained on train + val, so it has no held-out score. The notebook's printed 83.6% is measured on data that model saw in training.
-
-![Validation confusion matrices](figures/confusion_matrices.png)
-
-## Method
-
-**Input views.** The raw spectrogram is turned into 12 parameter-free channels: standardised dB, relative amplitude, absolute level, per-frame and per-row centring, per-frame amplitude, inter-frame change, a soft activity map, temporal persistence, a proxy SNR, and first differences in frequency and time.
-
-**Architecture.** The frequency axis is circular (row 31 neighbours row 0), so convolutions use circular padding in frequency and zero padding in time.
-
-```
-12 views → C1 5×5 → C2 3×3 → C3 3×3 → MaxPool(2,1)
-        → C4 3×3 (dilation 2) → C5 1×1 → AvgPool(8,1)      # 2 frequency bands × 64 frames
-        → temporal stats: mean, std, peak, 1st-half mean, 2nd-half mean   (320 features)
-        → BN → Dropout → F1 (64) → F2 (8 logits)
-```
-
-Pooling is frequency-only, which keeps the full 64-frame time resolution. LeakyReLU (0.1) and BatchNorm follow every layer.
+## Architecture
 
 ```mermaid
 flowchart TD
@@ -52,12 +30,20 @@ flowchart TD
     F2 --> Y["8 logits"]
 ```
 
-**Training.**
-- Augmentation: mean-power-preserving extra noise, a random circular frequency shift (±2 bins) with spectral mirroring, and time reversal.
-- Loss weighting: condition-balanced sample weights over samples-per-symbol, Doppler speed and Rician K.
-- Optimisation: AdamW (lr 5e-3, wd 0.05 on weights only), 3-epoch warmup then cosine decay, gradient clipping at 2.0, weight EMA (0.998), 80 epochs at batch 128.
+**Input views (12):** standardised dB · relative amplitude · absolute level · per-frame centred · per-frame amplitude · per-row centred · inter-frame change · soft activity map · temporal persistence · proxy SNR · ∂/∂f · ∂/∂t
 
-A full run takes about 2.5 minutes on an RTX 5090.
+| Layer | Shape | Params |
+|---|---|---|
+| C1 | Conv 5×5, 12 → 16 | 4,816 |
+| C2 | Conv 3×3, 16 → 32 | 4,640 |
+| C3 | Conv 3×3, 32 → 32 | 9,248 |
+| C4 | Conv 3×3 dilation 2, 32 → 64 | 18,496 |
+| C5 | Conv 1×1, 64 → 32 | 2,080 |
+| F1 | Linear 320 → 64 | 20,544 |
+| F2 | Linear 64 → 8 | 520 |
+| **Total** | | **60,344** |
+
+## Training
 
 ```mermaid
 flowchart TD
@@ -75,20 +61,65 @@ flowchart TD
     J --> K["Export ONNX · run official checker"]
 ```
 
+| Setting | Value |
+|---|---|
+| Optimizer | AdamW, β = (0.9, 0.99) |
+| Peak LR | 5e-3 |
+| Schedule | 3-epoch linear warmup → cosine to 2% |
+| Weight decay | 0.05 (conv/linear weights only) |
+| Epochs / batch size | 80 / 128 |
+| Gradient clipping | 2.0 |
+| EMA decay | 0.998 |
+| Loss | Cross-entropy, condition-balanced sample weights |
+| Augmentation | Power-preserving noise (≤12%), spectral mirror, circular freq shift ±2, time reversal |
+| Hardware / time | RTX 5090 / ~2.5 min |
+
+## Results
+
+Hidden test set (16,000 examples): **81.78%** overall, 55.35% at Es/N0 ≤ 2 dB.
+
+| Es/N0 | −4 to 0 dB | 0 to 4 dB | 4 to 8 dB | 8 to 12 dB | 12 to 16 dB |
+|---|---|---|---|---|---|
+| Accuracy | 48.8% | 74.9% | 90.4% | 97.1% | 98.8% |
+
+| OOK | BPSK | QPSK | 16-QAM | 2-FSK | 4-FSK | GMSK | OFDM |
+|---|---|---|---|---|---|---|---|
+| 92.2% | 81.7% | 67.8% | 64.3% | 88.8% | 93.1% | 89.5% | 76.7% |
+
+![Confusion matrices by SNR band](figures/confusion_matrices.png)
+
+*Confusion matrices are from the final model, which was trained on train + val.*
+
 ## Repository
 
 | File | Contents |
 |---|---|
-| `Team_Transformer.ipynb` | Model, training, evaluation, ONNX export and the official check |
+| `Team_Transformer.ipynb` | Input views, model, training, evaluation and ONNX export |
 | `figures/confusion_matrices.png` | Confusion matrices by SNR band |
+| `requirements.txt` | Python dependencies |
 
-## Running it
+## Usage
 
-The challenge data (`train.npz`, `val.npz`) and `check_submission.py` were provided by the organisers and are not included here. Put them next to the notebook, then run all cells.
+Put `train.npz` and `val.npz` next to the notebook, then run all cells:
 
 ```bash
-pip install torch numpy matplotlib onnx onnxscript onnxruntime
+pip install -r requirements.txt
 jupyter notebook Team_Transformer.ipynb
 ```
 
-The notebook writes `Team_Transformer.onnx` and runs the checker on it.
+The notebook writes `Team_Transformer.onnx`: input `(N, 1, 32, 64)` raw dB, output 8 logits.
+
+## Team
+
+| Member | GitHub |
+|---|---|
+| Arnav Makarand Yadnopavit | [@ArnavYadnopavit](https://github.com/ArnavYadnopavit) |
+| Prajwal Nara | [@naraprajwal](https://github.com/naraprajwal) |
+| Rachana S | |
+| Rohan Gupta | [@Rohan7Gupta](https://github.com/Rohan7Gupta) |
+
+Built for DNN Challenge 1 of [EE6380 Deep Learning](https://people.iith.ac.in/shashankvatedka/html/courses/2026/EE6380/DL_challenge1.html), IIT Hyderabad, 2026.
+
+---
+
+*This README was created with the help of [Claude](https://claude.ai) (Anthropic).*
